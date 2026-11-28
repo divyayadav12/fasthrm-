@@ -21,7 +21,7 @@ import {
   ChevronRight,
   Filter,
 } from 'lucide-react';
-import { canAccessStudentInquiry } from './StudentInquiries';
+import { canAccessStudentInquiry } from '../utils/authUtils';
 
 interface PurchasedStudentItem {
   _id: string;

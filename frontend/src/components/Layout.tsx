@@ -6,7 +6,7 @@ import { logout } from '../store/slices/authSlice';
 import { fetchNotifications, markAllAsRead } from '../store/slices/notificationSlice';
 import { socket } from '../utils/socket';
 import { LogOut, Activity, Users, Briefcase, FileText, Settings, Menu, Bell, CheckSquare, ChevronDown, X, BarChart2, Calendar, Headphones, ShoppingBag } from 'lucide-react';
-import { canAccessStudentInquiry } from '../pages/StudentInquiries';
+import { canAccessStudentInquiry } from '../utils/authUtils';
 
 const Layout = () => {
   const { user } = useSelector((state: RootState) => state.auth);

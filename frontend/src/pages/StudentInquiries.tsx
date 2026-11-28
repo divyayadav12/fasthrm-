@@ -47,27 +47,12 @@ import {
   UserCheck,
   Smartphone,
 } from 'lucide-react';
+import { canAccessStudentInquiry } from '../utils/authUtils';
 
 const API_URL = (import.meta.env.VITE_API_URL || 'https://fasthrm-1l03.onrender.com/api').replace(
   'fasthrm-1103.onrender.com',
   'fasthrm-1l03.onrender.com'
 );
-
-export const canAccessStudentInquiry = (user: any): boolean => {
-  if (!user) return false;
-  const role = (user.role || '').toUpperCase();
-  const dept = (user.department || '').toLowerCase();
-  const desig = (user.designation || '').toLowerCase();
-
-  const isAdminOrManager = role === 'ADMIN' || role === 'MANAGER';
-  const isSupportOrIT =
-    dept.includes('support') ||
-    dept.includes('it') ||
-    desig.includes('support') ||
-    desig.includes('it');
-
-  return isAdminOrManager || isSupportOrIT;
-};
 
 const CALL_TYPES = [
   'Enquiry',
@@ -83,26 +68,11 @@ const STATUS_TYPES = [
   'Follow Up',
   'Purchased',
   'Pending',
+  'Remainder',
+  'FAST Education App',
+  'FAST Education 2.0 App',
   'Others',
 ] as const;
-
-const getInquiryCallCount = (inquiry: any): number => {
-  if (!inquiry) return 0;
-  const callNumbers = new Set<number>();
-  if (Array.isArray(inquiry.history)) {
-    inquiry.history.forEach((call: any, index: number) => {
-      const callNumber = Number(call.callNumber) || index + 1;
-      if (callNumber >= 1 && callNumber <= 4 && String(call.remark || '').trim()) {
-        callNumbers.add(callNumber);
-      }
-    });
-  }
-  [1, 2, 3, 4].forEach((callNumber) => {
-    if (String(inquiry[`actionTaken${callNumber}`] || '').trim()) callNumbers.add(callNumber);
-  });
-  if (!callNumbers.size && String(inquiry.remark || '').trim()) callNumbers.add(1);
-  return callNumbers.size;
-};
 
 const DEFAULT_SUPPORT_STAFF = [
   { _id: 'def-1', name: 'Divya yadav', department: 'IT and support', designation: 'IT Support' },
@@ -245,8 +215,9 @@ export default function StudentInquiries() {
   const [copiedPhone, setCopiedPhone] = useState<string | null>(null);
   const [sendingFeedbackId, setSendingFeedbackId] = useState<string | null>(null);
   const [notificationMsg, setNotificationMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
-  const [maxFollowUpSlotVisible, setMaxFollowUpSlotVisible] = useState<number>(1);
   const [nextFollowUpCallNumber, setNextFollowUpCallNumber] = useState<number>(1);
+  const [inlineEdit, setInlineEdit] = useState<{ id: string; field: string; value: any } | null>(null);
+  const [inlineSaving, setInlineSaving] = useState(false);
 
   // Form State
   const [formData, setFormData] = useState({
@@ -277,6 +248,14 @@ export default function StudentInquiries() {
     actionTaken4Date: '',
     actionTaken4By: '',
     actionTaken4Status: '',
+    extraFollowUps: [] as Array<{
+      callNumber?: number;
+      remark: string;
+      date: string;
+      details: string;
+      status: string;
+      by?: string;
+    }>,
     status: 'Pending' as (typeof STATUS_TYPES)[number],
     forwardedBy: user?.name || '',
     forwardedTo: '',
@@ -292,11 +271,61 @@ export default function StudentInquiries() {
   const isLinkedFollowUp = Boolean(
     !editingInquiry && formData.previousInquiryId && formData.previousInquiryId !== 'CUSTOM'
   );
-  const isFollowUpLimitReached = isLinkedFollowUp && nextFollowUpCallNumber === 0;
+
+  const toDateInputValue = (d: any): string => (d ? String(d).split('T')[0] : '');
+
+  const toLocalDateInput = (d: any): string => {
+    if (!d) return '';
+    const dt = new Date(d);
+    if (Number.isNaN(dt.getTime())) return String(d).split('T')[0];
+    const y = dt.getFullYear();
+    const m = String(dt.getMonth() + 1).padStart(2, '0');
+    const day = String(dt.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  };
+
+  const getSlotRemark = (n: number): string => {
+    if (n <= 4) return String((formData as any)[`actionTaken${n}`] || '');
+    const ex = formData.extraFollowUps[n - 5];
+    return ex ? String(ex.remark || '') : '';
+  };
+  const getSlotDetails = (n: number): string => {
+    if (n <= 4) return n === 1 ? String(formData.details || '') : String((formData as any)[`details${n}`] || '');
+    const ex = formData.extraFollowUps[n - 5];
+    return ex ? String(ex.details || '') : '';
+  };
+  const getSlotDate = (n: number): string => {
+    if (n <= 4) return String((formData as any)[`actionTaken${n}Date`] || '');
+    const ex = formData.extraFollowUps[n - 5];
+    return ex ? String(ex.date || '') : '';
+  };
+  const getSlotStatus = (n: number): string => {
+    if (n <= 4) return String((formData as any)[`actionTaken${n}Status`] || '') || formData.status;
+    const ex = formData.extraFollowUps[n - 5];
+    return (ex && String(ex.status || '')) || formData.status;
+  };
+  const getSlotBy = (n: number): string => {
+    if (n <= 4) return String((formData as any)[`actionTaken${n}By`] || '');
+    const ex = formData.extraFollowUps[n - 5];
+    return ex ? String(ex.by || '') : '';
+  };
+
+  const maxFollowUpSlot = 4 + formData.extraFollowUps.length;
+  const firstEmptyCallNumber = (() => {
+    for (let n = 1; n <= maxFollowUpSlot + 1; n += 1) {
+      if (!getSlotRemark(n).trim()) return n;
+    }
+    return maxFollowUpSlot + 1;
+  })();
+
+  const isFollowUpLimitReached = false;
   const isFollowUpFieldLocked = (slotNumber: number) => {
-    if (editingInquiry) return true;
     if (!isLinkedFollowUp) return false;
-    return slotNumber !== nextFollowUpCallNumber;
+    return slotNumber < firstEmptyCallNumber;
+  };
+  const isExtraFollowUpLocked = (callNumber: number) => {
+    if (!isLinkedFollowUp) return false;
+    return callNumber < firstEmptyCallNumber;
   };
   const activateNextFollowUpSlot = (slotNumber: number) => {
     if (!isLinkedFollowUp || editingInquiry) return;
@@ -308,10 +337,7 @@ export default function StudentInquiries() {
     ].findIndex((remark) => !remark.trim()) + 1;
     if (firstEmptySlot === slotNumber) setNextFollowUpCallNumber(slotNumber);
   };
-  const lookupRootInquiry = lookupResult?.inquiries?.length
-    ? [...lookupResult.inquiries].sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime())[0]
-    : lookupResult?.latestInquiry;
-  const isLookupAtCallLimit = getInquiryCallCount(lookupRootInquiry) >= 4;
+  const isLookupAtCallLimit = false;
 
   // Subject Suggestions State
   const [subjectSuggestions, setSubjectSuggestions] = useState<{ subject: string; count: number }[]>([]);
@@ -464,6 +490,35 @@ export default function StudentInquiries() {
       setFormData((prev) => ({
         ...prev,
         previousInquiryId: '',
+        studentName: '',
+        callType: 'Enquiry',
+        status: 'Pending',
+        subject: '',
+        details: '',
+        details2: '',
+        details3: '',
+        details4: '',
+        remark: '',
+        actionTaken1: '',
+        actionTaken1Date: '',
+        actionTaken1By: '',
+        actionTaken1Status: '',
+        actionTaken2: '',
+        actionTaken2Date: '',
+        actionTaken2By: '',
+        actionTaken2Status: '',
+        actionTaken3: '',
+        actionTaken3Date: '',
+        actionTaken3By: '',
+        actionTaken3Status: '',
+        actionTaken4: '',
+        actionTaken4Date: '',
+        actionTaken4By: '',
+        actionTaken4Status: '',
+        extraFollowUps: [],
+        alternateNumber: '',
+        email: '',
+        followUpDate: '',
       }));
       return;
     }
@@ -545,15 +600,18 @@ export default function StudentInquiries() {
       return entries.sort((a, b) => Number(a.callNumber) - Number(b.callNumber));
     };
 
-    const mergedCalls = [1, 2, 3, 4].map((callNumber) => {
+    const allMergedEntries = orderedInqs.flatMap((inquiry) => getHistoryEntries(inquiry));
+    const maxCallNumber = Math.max(4, ...allMergedEntries.map((e) => Number(e.callNumber) || 0));
+    const mergedCalls = Array.from({ length: maxCallNumber }, (_, idx) => {
+      const callNumber = idx + 1;
       const matches: any[] = [];
       orderedInqs.forEach((inquiry) => {
         const entries = getHistoryEntries(inquiry);
         const match = entries.find((entry) => Number(entry.callNumber) === callNumber);
         if (match && String(match.remark || '').trim()) matches.push(match);
       });
-      if (!matches.length) return { remark: '', date: '', by: '', status: '' };
-      return matches.sort((a, b) => new Date(b.date || 0).getTime() - new Date(a.date || 0).getTime())[0];
+      if (!matches.length) return { callNumber, remark: '', date: '', by: '', status: '', details: '' };
+      return { callNumber, ...matches.sort((a, b) => new Date(b.date || 0).getTime() - new Date(a.date || 0).getTime())[0] };
     });
 
     const [call1, call2, call3, call4] = mergedCalls;
@@ -589,9 +647,18 @@ export default function StudentInquiries() {
     const r4Status = call4.status;
 
     const nextCallIndex = mergedCalls.findIndex((call) => !String(call.remark || '').trim());
-    setNextFollowUpCallNumber(nextCallIndex === -1 ? 0 : nextCallIndex + 1);
+    setNextFollowUpCallNumber(nextCallIndex === -1 ? maxCallNumber + 1 : nextCallIndex + 1);
 
-    setMaxFollowUpSlotVisible(4);
+    const extraFollowUps = mergedCalls.slice(4)
+      .filter((call) => String(call.remark || '').trim())
+      .map((call) => ({
+        callNumber: call.callNumber,
+        remark: call.remark,
+        date: call.date ? toLocalDateInput(call.date) : '',
+        details: call.details || '',
+        status: call.status || 'Follow Up',
+        by: call.by || '',
+      }));
 
     setFormData((prev) => ({
       ...prev,
@@ -604,7 +671,7 @@ export default function StudentInquiries() {
         ? ((rootInquiry?.status || targetInq?.status) as (typeof STATUS_TYPES)[number])
         : prev.status,
       subject: rootInquiry?.subject || targetInq?.subject || prev.subject,
-      details: '',
+      details: rootInquiry?.details || targetInq?.details || prev.details,
       details2: rootInquiry?.details2 || targetInq?.details2 || prev.details2,
       details3: rootInquiry?.details3 || targetInq?.details3 || prev.details3,
       details4: rootInquiry?.details4 || targetInq?.details4 || prev.details4,
@@ -625,6 +692,7 @@ export default function StudentInquiries() {
       actionTaken4Date: r4Date,
       actionTaken4By: r4By,
       actionTaken4Status: r4Status,
+      extraFollowUps,
       forwardedBy: rootInquiry?.forwardedBy || targetInq?.forwardedBy || prev.forwardedBy,
       forwardedTo: rootInquiry?.forwardedTo || targetInq?.forwardedTo || prev.forwardedTo,
       alternateNumber: rootInquiry?.alternateNumber || targetInq?.alternateNumber || prev.alternateNumber,
@@ -650,10 +718,11 @@ export default function StudentInquiries() {
         );
 
       if (match && match.inquiryId) {
+        // Only auto-fill student name, don't auto-link the inquiry
         if (!formData.studentName.trim() && match.studentName) {
           setFormData((prev) => ({ ...prev, studentName: match.studentName }));
         }
-        handleSelectPreviousInquiry(match.inquiryId);
+        // Removed auto-link behavior - user must explicitly select from dropdown
       }
     }
   }, [formData.mobileNumber, availableInquiriesForDropdown, lookupResult, editingInquiry, userManuallyDeselectedLink]);
@@ -712,7 +781,6 @@ export default function StudentInquiries() {
             minute: '2-digit',
           })
         : '';
-    const baseDate = formatDate(baseInq.createdAt) || formatDate(new Date());
 
     // History array if available
     const hist = Array.isArray(baseInq.history) ? baseInq.history : [];
@@ -746,132 +814,116 @@ export default function StudentInquiries() {
         }
       });
     });
-    const byCallNumber = [1, 2, 3, 4].map((callNumber) => {
+    const maxCallNumber = Math.max(
+      4,
+      ...allRelatedEntries.map((e) => Number(e.callNumber) || 0),
+      4 + formData.extraFollowUps.length
+    );
+    const histByCall = new Map<number, any>();
+    hist.forEach((h: any) => {
+      const cn = Number(h?.callNumber);
+      if (cn) histByCall.set(cn, h);
+    });
+    const byCallNumber = Array.from({ length: maxCallNumber }, (_, i) => {
+      const callNumber = i + 1;
       const matches = allRelatedEntries.filter((entry) => Number(entry.callNumber) === callNumber);
       if (!matches.length) return null;
       return matches.sort((a, b) => new Date(b.date || 0).getTime() - new Date(a.date || 0).getTime())[0];
     });
-    const h1 = byCallNumber[0] || hist.find((h: any) => h.callNumber === 1) || hist[0];
-    const h2 = byCallNumber[1] || hist.find((h: any) => h.callNumber === 2) || (hist[1]?.callNumber === 2 ? hist[1] : null);
-    const h3 = byCallNumber[2] || hist.find((h: any) => h.callNumber === 3) || (hist[2]?.callNumber === 3 ? hist[2] : null);
-    const h4 = byCallNumber[3] || hist.find((h: any) => h.callNumber === 4) || (hist[3]?.callNumber === 4 ? hist[3] : null);
 
-    // Slot 1
-    const r1 =
-      (formData.actionTaken1 || '').trim() ||
-      baseInq.actionTaken1 ||
-      h1?.remark ||
-      (sortedInquiries.length > 0 ? (sortedInquiries[0]?.actionTaken1 || sortedInquiries[0]?.remark) : '') ||
-      (!baseInq.actionTaken2 ? baseInq.remark : '') ||
-      '';
-    const d1 = baseInq.details || formData.details || 'Initial inquiry discussion';
-    const by1 = baseInq.actionTaken1By || h1?.attendedBy || baseStaff;
-    const status1 = formData.actionTaken1Status || baseInq.actionTaken1Status || h1?.status || baseInq.status || formData.status || 'Follow Up';
-    const date1 = baseInq.actionTaken1Date || h1?.date || baseInq.createdAt;
-
-    // Slot 2
-    const r2 =
-      (formData.actionTaken2 || '').trim() ||
-      baseInq.actionTaken2 ||
-      h2?.remark ||
-      (sortedInquiries.length > 1 ? (sortedInquiries[1]?.actionTaken2 || sortedInquiries[1]?.actionTaken1 || sortedInquiries[1]?.remark) : '') ||
-      '';
-    const d2 = baseInq.details2 || h2?.details || (r2 ? '2nd Follow-up discussion' : '');
-    const by2 = (formData.actionTaken2 || '').trim() ? (user?.name || 'Staff') : (baseInq.actionTaken2By || h2?.attendedBy || (sortedInquiries.length > 1 ? sortedInquiries[1]?.addedByName : '') || 'Staff');
-    const status2 = (formData.actionTaken2 || '').trim() ? (formData.actionTaken2Status || formData.status || 'Follow Up') : (baseInq.actionTaken2Status || h2?.status || 'Follow Up');
-    const date2 = baseInq.actionTaken2Date || h2?.date || (sortedInquiries.length > 1 ? sortedInquiries[1]?.createdAt : null) || (formData.actionTaken2 ? new Date() : null);
-
-    // Slot 3
-    const r3 =
-      (formData.actionTaken3 || '').trim() ||
-      baseInq.actionTaken3 ||
-      h3?.remark ||
-      (sortedInquiries.length > 2 ? (sortedInquiries[2]?.actionTaken3 || sortedInquiries[2]?.actionTaken1 || sortedInquiries[2]?.remark) : '') ||
-      '';
-    const d3 = baseInq.details3 || h3?.details || (r3 ? '3rd Follow-up discussion' : '');
-    const by3 = (formData.actionTaken3 || '').trim() ? (user?.name || 'Staff') : (baseInq.actionTaken3By || h3?.attendedBy || (sortedInquiries.length > 2 ? sortedInquiries[2]?.addedByName : '') || 'Staff');
-    const status3 = (formData.actionTaken3 || '').trim() ? (formData.actionTaken3Status || formData.status || 'Follow Up') : (baseInq.actionTaken3Status || h3?.status || 'Follow Up');
-    const date3 = baseInq.actionTaken3Date || h3?.date || (sortedInquiries.length > 2 ? sortedInquiries[2]?.createdAt : null) || (formData.actionTaken3 ? new Date() : null);
-
-    // Slot 4
-    const r4 =
-      (formData.actionTaken4 || '').trim() ||
-      baseInq.actionTaken4 ||
-      h4?.remark ||
-      (sortedInquiries.length > 3 ? (sortedInquiries[3]?.actionTaken4 || sortedInquiries[3]?.actionTaken1 || sortedInquiries[3]?.remark) : '') ||
-      '';
-    const d4 = baseInq.details4 || h4?.details || (r4 ? '4th Follow-up discussion' : '');
-    const by4 = (formData.actionTaken4 || '').trim() ? (user?.name || 'Staff') : (baseInq.actionTaken4By || h4?.attendedBy || (sortedInquiries.length > 3 ? sortedInquiries[3]?.addedByName : '') || 'Staff');
-    const status4 = (formData.actionTaken4 || '').trim() ? (formData.actionTaken4Status || formData.status || 'Follow Up') : (baseInq.actionTaken4Status || h4?.status || 'Follow Up');
-    const date4 = baseInq.actionTaken4Date || h4?.date || (sortedInquiries.length > 3 ? sortedInquiries[3]?.createdAt : null) || (formData.actionTaken4 ? new Date() : null);
-
+    const ordinalSuffix = (n: number) => (n === 1 ? 'st' : n === 2 ? 'nd' : n === 3 ? 'rd' : 'th');
     const list: Array<any> = [];
 
-    // Call #1 is always displayed if inquiry exists or Call 1 remark entered
-    if (r1 || d1) {
-      list.push({
-        key: `call-1-${inqId}`,
-        callNumber: 1,
-        inquiryId: inqId,
-        dateStr: formatDate(date1) || baseDate,
-        subject: subj,
-        details: d1,
-        remark: r1 || 'Initial call inquiry logged',
-        status: status1,
-        callType: baseInq.callType || formData.callType || 'Enquiry',
-        attendedBy: by1,
-        isCurrentRef: true,
-      });
-    }
+    for (let n = 1; n <= maxCallNumber; n += 1) {
+      const h = byCallNumber[n - 1] || histByCall.get(n) || null;
+      const formRemark =
+        n <= 4
+          ? String((formData as any)[`actionTaken${n}`] || '').trim()
+          : String(formData.extraFollowUps[n - 5]?.remark || '').trim();
+      const formDetailsRaw =
+        n === 1
+          ? formData.details
+          : n <= 4
+            ? String((formData as any)[`details${n}`] || '')
+            : String(formData.extraFollowUps[n - 5]?.details || '');
+      const formDate =
+        n <= 4
+          ? String((formData as any)[`actionTaken${n}Date`] || '')
+          : String(formData.extraFollowUps[n - 5]?.date || '');
+      const formBy =
+        n <= 4
+          ? String((formData as any)[`actionTaken${n}By`] || '')
+          : String(formData.extraFollowUps[n - 5]?.by || '');
+      const formStatus =
+        n <= 4
+          ? String((formData as any)[`actionTaken${n}Status`] || '')
+          : String(formData.extraFollowUps[n - 5]?.status || '');
 
-    // Call #2: ONLY shown if Call 2 has been entered/saved or currently typed in form
-    if (r2.trim() || baseInq.details2?.trim()) {
-      list.push({
-        key: `call-2-${inqId}`,
-        callNumber: 2,
-        inquiryId: inqId,
-        dateStr: formatDate(date2) || formatDate(new Date()),
-        subject: subj,
-        details: d2 || '2nd Follow-up discussion',
-        remark: r2,
-        status: status2,
-        callType: 'Follow Up',
-        attendedBy: by2,
-        isCurrentRef: false,
-      });
-    }
+      const baseLegacyRemark = n <= 4 ? baseInq[`actionTaken${n}`] : undefined;
+      const baseLegacyDate = n <= 4 ? baseInq[`actionTaken${n}Date`] : undefined;
+      const baseLegacyBy = n <= 4 ? baseInq[`actionTaken${n}By`] : undefined;
+      const baseLegacyStatus = n <= 4 ? baseInq[`actionTaken${n}Status`] : undefined;
+      const baseLegacyDetails = n <= 4 ? (n === 1 ? baseInq.details : baseInq[`details${n}`]) : undefined;
 
-    // Call #3: ONLY shown if Call 3 has been entered/saved or currently typed in form
-    if (r3.trim() || baseInq.details3?.trim()) {
-      list.push({
-        key: `call-3-${inqId}`,
-        callNumber: 3,
-        inquiryId: inqId,
-        dateStr: formatDate(date3) || formatDate(new Date()),
-        subject: subj,
-        details: d3 || '3rd Follow-up discussion',
-        remark: r3,
-        status: status3,
-        callType: 'Follow Up',
-        attendedBy: by3,
-        isCurrentRef: false,
-      });
-    }
+      const prevInq = sortedInquiries[n - 1] || null;
+      const prevRemark = prevInq
+        ? n <= 4
+          ? prevInq[`actionTaken${n}`] || (n === 1 ? prevInq.remark : '')
+          : ''
+        : '';
+      const prevHistoryRemark =
+        prevInq && Array.isArray(prevInq.history)
+          ? prevInq.history.find((hh: any) => Number(hh.callNumber) === n)?.remark || ''
+          : '';
 
-    // Call #4: ONLY shown if Call 4 has been entered/saved or currently typed in form
-    if (r4.trim() || baseInq.details4?.trim()) {
+      let remark = '';
+      if (n === 1) {
+        remark =
+          formRemark ||
+          baseLegacyRemark ||
+          h?.remark ||
+          prevRemark ||
+          prevHistoryRemark ||
+          (!baseInq.actionTaken2 ? baseInq.remark : '') ||
+          '';
+      } else {
+        remark = formRemark || baseLegacyRemark || h?.remark || prevRemark || prevHistoryRemark || '';
+      }
+
+      const details =
+        (n === 1
+          ? baseInq.details || formDetailsRaw || h?.details || 'Initial inquiry discussion'
+          : '') ||
+        formDetailsRaw ||
+        baseLegacyDetails ||
+        h?.details ||
+        (remark ? `${n}${ordinalSuffix(n)} Follow-up discussion` : '');
+
+      const attendedBy = formRemark
+        ? formBy || user?.name || 'Staff'
+        : baseLegacyBy || h?.attendedBy || prevInq?.addedByName || baseStaff;
+      const status = formStatus || baseLegacyStatus || h?.status || (n === 1 ? baseInq.status : '') || 'Follow Up';
+      const dateVal =
+        baseLegacyDate ||
+        h?.date ||
+        (n === 1 ? baseInq.createdAt : prevInq?.createdAt) ||
+        (formRemark ? new Date() : null);
+
+      const hasContent = Boolean(remark.trim()) || (n === 1 && Boolean(details));
+      if (!hasContent) continue;
+
       list.push({
-        key: `call-4-${inqId}`,
-        callNumber: 4,
+        key: `call-${n}-${inqId}`,
+        callNumber: n,
         inquiryId: inqId,
-        dateStr: formatDate(date4) || formatDate(new Date()),
+        dateStr: formatDate(dateVal) || formatDate(new Date()),
         subject: subj,
-        details: d4 || '4th Follow-up discussion',
-        remark: r4,
-        status: status4,
-        callType: 'Follow Up',
-        attendedBy: by4,
-        isCurrentRef: false,
+        details: details || `${n}${ordinalSuffix(n)} Follow-up discussion`,
+        remark: remark || (n === 1 ? 'Initial call inquiry logged' : ''),
+        status,
+        callType: n === 1 ? baseInq.callType || formData.callType || 'Enquiry' : 'Follow Up',
+        attendedBy,
+        isCurrentRef: n === 1,
       });
     }
 
@@ -895,6 +947,7 @@ export default function StudentInquiries() {
     formData.status,
     formData.callType,
     formData.remark,
+    formData.extraFollowUps,
     user?.name,
   ]);
 
@@ -927,6 +980,7 @@ export default function StudentInquiries() {
       actionTaken4Date: '',
       actionTaken4By: '',
       actionTaken4Status: '',
+      extraFollowUps: [],
       status: 'Pending',
       forwardedBy: user?.name || '',
       forwardedTo: '',
@@ -935,7 +989,6 @@ export default function StudentInquiries() {
     });
     setFormErrors({});
     setEditingInquiry(null);
-    setMaxFollowUpSlotVisible(1);
     setNextFollowUpCallNumber(1);
     dispatch(clearLookupResult());
     setShowSubjectDropdown(false);
@@ -969,28 +1022,13 @@ export default function StudentInquiries() {
     e.preventDefault();
     if (submissionInFlight.current) return;
     if (!validateForm()) return;
-    if (isLinkedFollowUp) {
-      if (isFollowUpLimitReached) {
-        setNotificationMsg({ type: 'error', text: 'Maximum 4 follow-up calls reached.' });
-        return;
-      }
-      const nextRemark = [
-        formData.actionTaken1,
-        formData.actionTaken2,
-        formData.actionTaken3,
-        formData.actionTaken4,
-      ][nextFollowUpCallNumber - 1]?.trim();
-      if (!nextRemark) {
-        setNotificationMsg({ type: 'error', text: `Enter the Call #${nextFollowUpCallNumber} remark before saving.` });
-        return;
-      }
-    }
 
     submissionInFlight.current = true;
     setIsSubmitting(true);
     try {
-      // Determine latest remark from the 4 action taken slots
-      const finalRemark = formData.actionTaken4?.trim() || formData.actionTaken3?.trim() || formData.actionTaken2?.trim() || formData.actionTaken1?.trim() || formData.remark?.trim() || '';
+      // Determine latest remark from all action taken slots (including extra follow-ups)
+      const latestExtraRemark = [...formData.extraFollowUps].reverse().find((ex) => ex.remark?.trim())?.remark?.trim() || '';
+      const finalRemark = formData.actionTaken4?.trim() || formData.actionTaken3?.trim() || formData.actionTaken2?.trim() || formData.actionTaken1?.trim() || latestExtraRemark || formData.remark?.trim() || '';
 
       const submissionData = {
         ...formData,
@@ -1005,7 +1043,7 @@ export default function StudentInquiries() {
         actionTaken4Status: formData.actionTaken4Status || (formData.actionTaken4 ? formData.status : ''),
       };
 
-      // Check if user has linked an existing inquiry
+      // Check if user has linked an existing inquiry - ONLY if explicitly selected from dropdown
       const targetId = formData.previousInquiryId?.trim().toUpperCase();
       let targetLinkedDoc = selectedPrevInquiry;
       if (!targetLinkedDoc && targetId && targetId !== 'CUSTOM') {
@@ -1018,10 +1056,8 @@ export default function StudentInquiries() {
         targetLinkedDoc = allInqs.find((i) => i.inquiryId?.toUpperCase() === targetId) || null;
       }
 
-      // Safety fallback: If student was found via phone lookup and user didn't explicitly deselect, link to latest inquiry
-      if (!targetLinkedDoc && !userManuallyDeselectedLink && lookupResult?.found && lookupResult?.latestInquiry) {
-        targetLinkedDoc = lookupResult.latestInquiry;
-      }
+      // Only link if user explicitly selected from dropdown (formData.previousInquiryId is set)
+      // Removed auto-link fallback to ensure new inquiries are created when not explicitly linked
 
       if (isLinkedFollowUp && !targetLinkedDoc) {
         setNotificationMsg({ type: 'error', text: 'Selected inquiry was not found. Choose an existing inquiry before adding a follow-up.' });
@@ -1048,56 +1084,114 @@ export default function StudentInquiries() {
           });
         }
       } else if (targetLinkedDoc && targetLinkedDoc._id) {
-        const nextRemark = [
-          formData.actionTaken1,
-          formData.actionTaken2,
-          formData.actionTaken3,
-          formData.actionTaken4,
-        ][nextFollowUpCallNumber - 1]?.trim() || '';
-        const requestSignature = JSON.stringify([
-          targetLinkedDoc._id,
-          nextFollowUpCallNumber,
-          nextRemark,
-          formData.details.trim(),
-          formData.status,
-          formData.followUpDate,
-        ]);
-        if (followUpRequest.current?.signature !== requestSignature) {
-          followUpRequest.current = {
-            signature: requestSignature,
-            requestId: crypto.randomUUID(),
-          };
-        }
-        const resultAction = await dispatch(
-          appendStudentInquiryFollowUp({
-            id: targetLinkedDoc._id,
-            followUp: {
-              requestId: followUpRequest.current.requestId,
-              remark: nextRemark,
-              details: formData.details.trim(),
-              subject: formData.subject.trim() || targetLinkedDoc.subject || '',
-              status: formData.status,
-              followUpDate: formData.followUpDate,
-            },
-          })
-        );
-        if (
-          appendStudentInquiryFollowUp.fulfilled.match(resultAction) &&
-          resultAction.payload?.success === true &&
-          resultAction.payload?.call
-        ) {
-          followUpRequest.current = null;
-          setNotificationMsg({
-            type: 'success',
-            text: 'Follow-up entry saved successfully!',
+        // Collect all pending follow-up calls starting from the first empty slot
+        const maxSlot = Math.max(4, 4 + formData.extraFollowUps.length);
+        const pendingCalls: Array<{ callNumber: number; remark: string; details: string; date: string; status: string }> = [];
+        for (let n = firstEmptyCallNumber; n <= maxSlot; n += 1) {
+          const r = getSlotRemark(n).trim();
+          if (!r) break;
+          pendingCalls.push({
+            callNumber: n,
+            remark: r,
+            details: n > 4 ? String(formData.extraFollowUps[n - 5]?.details || '').trim() : '',
+            date: getSlotDate(n),
+            status: getSlotStatus(n) || formData.status,
           });
-          handleCloseAddModal();
-          await loadData();
-        } else {
+        }
+
+        const hasMetaChanges =
+          formData.status !== (targetLinkedDoc.status || '') ||
+          (formData.followUpDate || '') !== String(targetLinkedDoc.followUpDate || '').split('T')[0] ||
+          (formData.subject || '').trim() !== (targetLinkedDoc.subject || '').trim() ||
+          (formData.details || '').trim() !== (targetLinkedDoc.details || '').trim();
+
+        if (pendingCalls.length === 0 && !hasMetaChanges) {
           setNotificationMsg({
             type: 'error',
-            text: (resultAction.payload as string) || 'Failed to update linked inquiry',
+            text: `Enter the Call #${firstEmptyCallNumber} remark or update inquiry details before saving.`,
           });
+          return;
+        }
+
+        if (pendingCalls.length === 0) {
+          // Only status/details changed — update the existing record directly
+          const resultAction = await dispatch(
+            updateStudentInquiry({
+              id: targetLinkedDoc._id,
+              data: {
+                status: formData.status,
+                followUpDate: formData.followUpDate || '',
+                subject: formData.subject.trim(),
+                details: formData.details.trim(),
+              },
+            })
+          );
+          if (updateStudentInquiry.fulfilled.match(resultAction)) {
+            setNotificationMsg({ type: 'success', text: 'Inquiry updated successfully!' });
+            handleCloseAddModal();
+            await loadData();
+          } else {
+            setNotificationMsg({
+              type: 'error',
+              text: (resultAction.payload as string) || 'Failed to update linked inquiry',
+            });
+          }
+        } else {
+          let lastAction: any = null;
+          let failed = false;
+          for (const pc of pendingCalls) {
+            const signature = JSON.stringify([
+              targetLinkedDoc._id,
+              pc.callNumber,
+              pc.remark,
+              pc.details,
+              formData.status,
+              formData.followUpDate,
+            ]);
+            if (followUpRequest.current?.signature !== signature) {
+              followUpRequest.current = { signature, requestId: crypto.randomUUID() };
+            }
+            const resultAction = await dispatch(
+              appendStudentInquiryFollowUp({
+                id: targetLinkedDoc._id,
+                followUp: {
+                  requestId: followUpRequest.current.requestId,
+                  remark: pc.remark,
+                  details: pc.details || formData.details.trim(),
+                  subject: formData.subject.trim() || targetLinkedDoc.subject || '',
+                  status: formData.status,
+                  followUpDate: formData.followUpDate,
+                  callDate: pc.date || undefined,
+                },
+              })
+            );
+            if (
+              !appendStudentInquiryFollowUp.fulfilled.match(resultAction) ||
+              resultAction.payload?.success !== true
+            ) {
+              failed = true;
+              lastAction = resultAction;
+              break;
+            }
+            lastAction = resultAction;
+          }
+          if (!failed && lastAction) {
+            followUpRequest.current = null;
+            setNotificationMsg({
+              type: 'success',
+              text:
+                pendingCalls.length > 1
+                  ? `${pendingCalls.length} follow-up entries saved successfully!`
+                  : 'Follow-up entry saved successfully!',
+            });
+            handleCloseAddModal();
+            await loadData();
+          } else {
+            setNotificationMsg({
+              type: 'error',
+              text: (lastAction?.payload as string) || 'Failed to update linked inquiry',
+            });
+          }
         }
       } else {
         // "+ Add Student Inquiry": Fresh inquiry
@@ -1154,8 +1248,17 @@ export default function StudentInquiries() {
     const act4By = inquiry.actionTaken4By || h4?.attendedBy || '';
     const act4Status = inquiry.actionTaken4Status || h4?.status || '';
 
-    const filledCount = act4 ? 4 : (act3 ? 3 : (act2 ? 2 : (act1 ? 1 : 1)));
-    setMaxFollowUpSlotVisible(Math.min(4, filledCount + 1));
+    const extraFollowUps = (inquiry.history || [])
+      .filter((h: any) => Number(h.callNumber) >= 5)
+      .sort((a: any, b: any) => Number(a.callNumber) - Number(b.callNumber))
+      .map((h: any) => ({
+        callNumber: Number(h.callNumber),
+        remark: h.remark || '',
+        date: h.date ? toLocalDateInput(h.date) : '',
+        details: h.details || '',
+        status: h.status || 'Follow Up',
+        by: h.attendedBy || '',
+      }));
 
     setFormData({
       studentName: inquiry.studentName || '',
@@ -1187,6 +1290,7 @@ export default function StudentInquiries() {
       actionTaken4Date: act4Date,
       actionTaken4By: act4By,
       actionTaken4Status: act4Status,
+      extraFollowUps,
       status: (STATUS_TYPES as readonly string[]).includes(inquiry.status)
         ? (inquiry.status as (typeof STATUS_TYPES)[number])
         : 'Others',
@@ -1247,9 +1351,13 @@ export default function StudentInquiries() {
     setIsDetailModalOpen(true);
   };
 
-  const handleCopyPhone = (phone: string) => {
+  const handleCopyPhone = (phone: string, message?: string) => {
     navigator.clipboard.writeText(phone);
     setCopiedPhone(phone);
+    if (message) {
+      setNotificationMsg({ type: 'success', text: message });
+      setTimeout(() => setNotificationMsg(null), 3000);
+    }
     setTimeout(() => setCopiedPhone(null), 2000);
   };
 
@@ -1289,6 +1397,172 @@ export default function StudentInquiries() {
       const whatsappUrl = `https://web.whatsapp.com/send/?phone=91${cleanNumber}`;
       window.open(whatsappUrl, 'WhatsAppWeb');
     }
+  };
+
+  // ---------- Inline editing helpers ----------
+  const isInlineEditing = (inq: StudentInquiry, field: string) =>
+    inlineEdit?.id === inq._id && inlineEdit?.field === field;
+
+  const startInlineEdit = (inq: StudentInquiry, field: string, value: any) => {
+    setInlineEdit({ id: inq._id, field, value });
+  };
+
+  const cancelInlineEdit = () => setInlineEdit(null);
+
+  const getInlineEditValue = (inq: StudentInquiry, field: string): any => {
+    switch (field) {
+      case 'studentName': return inq.studentName || '';
+      case 'mobileNumber': return inq.mobileNumber || '';
+      case 'callType': return inq.callType || 'Enquiry';
+      case 'status': return inq.status || 'Pending';
+      case 'followUpDate': return toLocalDateInput(inq.followUpDate);
+      case 'forwardedTo': return inq.forwardedTo || '';
+      case 'previousInquiryId': return inq.previousInquiryId || '';
+      case 'subject': return inq.subject || '';
+      case 'details': return inq.details || '';
+      default: return '';
+    }
+  };
+
+  const renderInlineCell = (
+    inq: StudentInquiry,
+    field: string,
+    display: React.ReactNode,
+    editor: (value: any, setValue: (v: any) => void) => React.ReactNode
+  ) => {
+    if (isInlineEditing(inq, field)) {
+      return (
+        <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
+          {editor(inlineEdit!.value, (v) => setInlineEdit((ie) => (ie ? { ...ie, value: v } : ie)))}
+          <button
+            type="button"
+            onClick={() => handleInlineSave(inq)}
+            disabled={inlineSaving}
+            className="p-1 text-emerald-600 hover:bg-emerald-50 rounded-md transition-colors"
+            title="Save"
+          >
+            {inlineSaving ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+          </button>
+          <button
+            type="button"
+            onClick={cancelInlineEdit}
+            className="p-1 text-gray-400 hover:bg-gray-100 rounded-md transition-colors"
+            title="Cancel"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      );
+    }
+    return (
+      <div className="group/ie flex items-center gap-1 min-w-0" onClick={(e) => e.stopPropagation()}>
+        <div className="min-w-0">{display}</div>
+        <button
+          type="button"
+          onClick={() => startInlineEdit(inq, field, getInlineEditValue(inq, field))}
+          className="opacity-0 group-hover/ie:opacity-100 p-0.5 text-gray-300 hover:text-indigo-600 transition-opacity shrink-0"
+          title={`Edit ${field}`}
+        >
+          <Edit3 className="w-3 h-3" />
+        </button>
+      </div>
+    );
+  };
+
+  const handleInlineSave = async (inq: StudentInquiry) => {
+    if (!inlineEdit || inlineSaving) return;
+    const { field, value } = inlineEdit;
+    const payload: Record<string, any> = {};
+
+    switch (field) {
+      case 'studentName': {
+        const v = String(value || '').trim();
+        if (!v) {
+          setNotificationMsg({ type: 'error', text: 'Student name cannot be empty.' });
+          return;
+        }
+        payload.studentName = v;
+        break;
+      }
+      case 'mobileNumber': {
+        const v = String(value || '').trim();
+        if (v.replace(/\D/g, '').length < 10) {
+          setNotificationMsg({ type: 'error', text: 'Please enter a valid 10-digit mobile number.' });
+          return;
+        }
+        payload.mobileNumber = v;
+        break;
+      }
+      case 'callType': {
+        if (!(CALL_TYPES as readonly string[]).includes(String(value))) {
+          setNotificationMsg({ type: 'error', text: 'Invalid call type.' });
+          return;
+        }
+        payload.callType = value;
+        break;
+      }
+      case 'status': {
+        if (!(STATUS_TYPES as readonly string[]).includes(String(value))) {
+          setNotificationMsg({ type: 'error', text: 'Invalid status.' });
+          return;
+        }
+        payload.status = value;
+        break;
+      }
+      case 'followUpDate': {
+        const v = String(value || '').trim();
+        if (v && Number.isNaN(new Date(v).getTime())) {
+          setNotificationMsg({ type: 'error', text: 'Invalid follow-up date.' });
+          return;
+        }
+        payload.followUpDate = v;
+        break;
+      }
+      case 'forwardedTo':
+        payload.forwardedTo = String(value || '').trim();
+        break;
+      case 'previousInquiryId':
+        payload.previousInquiryId = String(value || '').trim().toUpperCase();
+        break;
+      case 'subject':
+        payload.subject = String(value || '').trim();
+        break;
+      case 'details':
+        payload.details = String(value || '').trim();
+        break;
+      default:
+        return;
+    }
+
+    setInlineSaving(true);
+    try {
+      const resultAction = await dispatch(updateStudentInquiry({ id: inq._id, data: payload }));
+      if (updateStudentInquiry.fulfilled.match(resultAction)) {
+        setNotificationMsg({ type: 'success', text: 'Field updated successfully!' });
+        setInlineEdit(null);
+        await loadData();
+      } else {
+        setNotificationMsg({
+          type: 'error',
+          text: (resultAction.payload as string) || 'Failed to update field',
+        });
+      }
+    } catch (err: any) {
+      setNotificationMsg({ type: 'error', text: err.message || 'Error updating field' });
+    } finally {
+      setInlineSaving(false);
+      setTimeout(() => setNotificationMsg(null), 4000);
+    }
+  };
+
+  const handleNewInquiryFromSearch = () => {
+    const digits = searchTerm.replace(/\D/g, '');
+    resetForm();
+    if (digits.length >= 6) {
+      setFormData((prev) => ({ ...prev, mobileNumber: digits }));
+    }
+    setUserManuallyDeselectedLink(false);
+    setIsAddModalOpen(true);
   };
 
   // Status Badge Colors
@@ -1425,6 +1699,16 @@ export default function StudentInquiries() {
                 </button>
               )}
             </div>
+
+            {/* New Inquiry button — prefills mobile number from search bar */}
+            <button
+              onClick={handleNewInquiryFromSearch}
+              className="h-9 inline-flex items-center gap-1.5 px-3.5 rounded-xl text-xs font-semibold bg-indigo-600 text-white border border-indigo-600 hover:bg-indigo-700 shadow-indigo-600/25 transition-all whitespace-nowrap cursor-pointer active:scale-95"
+              title="Create a new inquiry (mobile number from search is auto-filled)"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>New Inquiry</span>
+            </button>
 
             {/* Dedicated "Enquiry" Filter Button */}
             <button
@@ -1691,8 +1975,47 @@ export default function StudentInquiries() {
 
                     {/* Student Info */}
                     <td className="px-5 py-4">
-                      <div className="font-semibold text-gray-900">{inq.studentName}</div>
+                      {renderInlineCell(
+                        inq,
+                        'studentName',
+                        <span className="font-semibold text-gray-900">{inq.studentName}</span>,
+                        (val, setVal) => (
+                          <input
+                            autoFocus
+                            type="text"
+                            value={val}
+                            onChange={(e) => setVal(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') handleInlineSave(inq);
+                              if (e.key === 'Escape') cancelInlineEdit();
+                            }}
+                            className="w-44 px-2 py-1 text-xs font-semibold border border-indigo-300 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-indigo-500/20"
+                          />
+                        )
+                      )}
                       <div className="flex items-center gap-1.5 text-xs text-gray-500 mt-0.5">
+                        {isInlineEditing(inq, 'mobileNumber') ? (
+                          <>
+                            <input
+                              autoFocus
+                              type="tel"
+                              value={inlineEdit!.value}
+                              onChange={(e) => setInlineEdit((ie) => (ie ? { ...ie, value: e.target.value } : ie))}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') handleInlineSave(inq);
+                                if (e.key === 'Escape') cancelInlineEdit();
+                              }}
+                              className="w-32 px-2 py-1 font-mono text-xs border border-indigo-300 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-indigo-500/20"
+                            />
+                            <button type="button" onClick={() => handleInlineSave(inq)} disabled={inlineSaving} className="p-1 text-emerald-600 hover:bg-emerald-50 rounded-md" title="Save">
+                              {inlineSaving ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+                            </button>
+                            <button type="button" onClick={cancelInlineEdit} className="p-1 text-gray-400 hover:bg-gray-100 rounded-md" title="Cancel">
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </>
+                        ) : (
+                          <>
                         <Phone className="w-3 h-3 text-gray-400" />
                         <span className="font-mono">{inq.mobileNumber}</span>
                         <button
@@ -1737,29 +2060,95 @@ export default function StudentInquiries() {
                             )}
                           </button>
                         )}
+                        <button
+                          type="button"
+                          onClick={() => startInlineEdit(inq, 'mobileNumber', inq.mobileNumber)}
+                          className="text-gray-300 hover:text-indigo-600 transition-colors"
+                          title="Edit mobile number"
+                        >
+                          <Edit3 className="w-3 h-3" />
+                        </button>
+                          </>
+                        )}
                       </div>
                     </td>
 
                     {/* Call Type */}
                     <td className="px-5 py-4 whitespace-nowrap">
-                      <span
-                        className={`text-xs px-2.5 py-1 rounded-full font-semibold border ${getCallTypeBadge(
-                          inq.callType
-                        )}`}
-                      >
-                        {inq.callType}
-                      </span>
+                      {renderInlineCell(
+                        inq,
+                        'callType',
+                        <span
+                          className={`text-xs px-2.5 py-1 rounded-full font-semibold border ${getCallTypeBadge(
+                            inq.callType
+                          )}`}
+                        >
+                          {inq.callType}
+                        </span>,
+                        (val, setVal) => (
+                          <select
+                            autoFocus
+                            value={val}
+                            onChange={(e) => setVal(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') handleInlineSave(inq);
+                              if (e.key === 'Escape') cancelInlineEdit();
+                            }}
+                            className="text-xs px-2 py-1.5 border border-indigo-300 rounded-lg bg-white focus:outline-hidden focus:ring-2 focus:ring-indigo-500/20"
+                          >
+                            {CALL_TYPES.map((ct) => (
+                              <option key={ct} value={ct}>{ct}</option>
+                            ))}
+                          </select>
+                        )
+                      )}
                     </td>
 
                     {/* Subject & Details */}
                     <td className="px-5 py-4 max-w-xs">
-                      {inq.subject && (
-                        <div className="font-medium text-xs text-gray-800 line-clamp-1">{inq.subject}</div>
+                      {renderInlineCell(
+                        inq,
+                        'subject',
+                        inq.subject ? (
+                          <div className="font-medium text-xs text-gray-800 line-clamp-1">{inq.subject}</div>
+                        ) : (
+                          <div className="text-xs text-gray-400 italic">No subject</div>
+                        ),
+                        (val, setVal) => (
+                          <input
+                            autoFocus
+                            type="text"
+                            value={val}
+                            onChange={(e) => setVal(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') handleInlineSave(inq);
+                              if (e.key === 'Escape') cancelInlineEdit();
+                            }}
+                            className="w-48 px-2 py-1 text-xs border border-indigo-300 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-indigo-500/20"
+                          />
+                        )
                       )}
-                      {inq.details ? (
-                        <div className="text-xs text-gray-500 line-clamp-2 mt-0.5">{inq.details}</div>
-                      ) : (
-                        <div className="text-xs text-gray-400 italic">No description</div>
+                      {renderInlineCell(
+                        inq,
+                        'details',
+                        inq.details ? (
+                          <div className="text-xs text-gray-500 line-clamp-2 mt-0.5">{inq.details}</div>
+                        ) : (
+                          <div className="text-xs text-gray-400 italic">No description</div>
+                        ),
+                        (val, setVal) => (
+                          <input
+                            autoFocus
+                            type="text"
+                            value={val}
+                            onChange={(e) => setVal(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') handleInlineSave(inq);
+                              if (e.key === 'Escape') cancelInlineEdit();
+                            }}
+                            className="w-48 px-2 py-1 text-xs border border-indigo-300 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-indigo-500/20"
+                          />
+                        )
                       )}
                       {(inq.remark || inq.actionTaken4 || inq.actionTaken3 || inq.actionTaken2 || inq.actionTaken1) && (
                         <div className="text-[11px] text-amber-700 bg-amber-50/60 px-2 py-0.5 rounded-md mt-1 inline-block border border-amber-100">
@@ -1776,66 +2165,144 @@ export default function StudentInquiries() {
 
                     {/* Status */}
                     <td className="px-5 py-4 whitespace-nowrap">
-                      <span
-                        className={`text-xs px-2.5 py-1 rounded-full font-semibold border ${getStatusBadge(
-                          inq.status
-                        )}`}
-                      >
-                        {inq.status}
-                      </span>
+                      {renderInlineCell(
+                        inq,
+                        'status',
+                        <span
+                          className={`text-xs px-2.5 py-1 rounded-full font-semibold border ${getStatusBadge(
+                            inq.status
+                          )}`}
+                        >
+                          {inq.status}
+                        </span>,
+                        (val, setVal) => (
+                          <select
+                            autoFocus
+                            value={val}
+                            onChange={(e) => setVal(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') handleInlineSave(inq);
+                              if (e.key === 'Escape') cancelInlineEdit();
+                            }}
+                            className="text-xs px-2 py-1.5 border border-indigo-300 rounded-lg bg-white focus:outline-hidden focus:ring-2 focus:ring-indigo-500/20"
+                          >
+                            {STATUS_TYPES.map((st) => (
+                              <option key={st} value={st}>{st}</option>
+                            ))}
+                          </select>
+                        )
+                      )}
                     </td>
 
                     {/* Follow-Up Date */}
                     <td className="px-5 py-4 whitespace-nowrap">
-                      {inq.followUpDate ? (
-                        <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-700 bg-amber-50 px-2.5 py-1 rounded-lg border border-amber-200/80 max-w-fit">
-                          <Clock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-                          <span>
-                            {new Date(inq.followUpDate).toLocaleDateString('en-IN', {
-                              day: '2-digit',
-                              month: 'short',
-                              year: 'numeric',
-                            })}
-                          </span>
-                        </div>
-                      ) : (
-                        <span className="text-xs text-gray-400 italic">-</span>
+                      {renderInlineCell(
+                        inq,
+                        'followUpDate',
+                        inq.followUpDate ? (
+                          <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-700 bg-amber-50 px-2.5 py-1 rounded-lg border border-amber-200/80 max-w-fit">
+                            <Clock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                            <span>
+                              {new Date(inq.followUpDate).toLocaleDateString('en-IN', {
+                                day: '2-digit',
+                                month: 'short',
+                                year: 'numeric',
+                              })}
+                            </span>
+                          </div>
+                        ) : (
+                          <span className="text-xs text-gray-400 italic">-</span>
+                        ),
+                        (val, setVal) => (
+                          <input
+                            autoFocus
+                            type="date"
+                            value={val}
+                            onChange={(e) => setVal(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') handleInlineSave(inq);
+                              if (e.key === 'Escape') cancelInlineEdit();
+                            }}
+                            className="text-xs px-2 py-1.5 border border-indigo-300 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-indigo-500/20"
+                          />
+                        )
                       )}
                     </td>
 
                     {/* Attended By (Staff Name) */}
                     <td className="px-5 py-4 whitespace-nowrap">
-                      {(() => {
-                        const attendedName = inq.forwardedTo || inq.addedByName;
-                        return (
-                          <div className="flex items-center gap-2">
-                            <div className="w-7 h-7 rounded-full bg-slate-100 text-slate-700 font-bold text-xs flex items-center justify-center border border-slate-200">
-                              {attendedName?.charAt(0)?.toUpperCase() || 'S'}
-                            </div>
-                            <div>
-                              <div className="text-xs font-semibold text-gray-900">{attendedName}</div>
-                              <div className="text-[10px] text-gray-400">
-                                {inq.addedByDepartment || 'Support'}
+                      {renderInlineCell(
+                        inq,
+                        'forwardedTo',
+                        (() => {
+                          const attendedName = inq.forwardedTo || inq.addedByName;
+                          return (
+                            <div className="flex items-center gap-2">
+                              <div className="w-7 h-7 rounded-full bg-slate-100 text-slate-700 font-bold text-xs flex items-center justify-center border border-slate-200">
+                                {attendedName?.charAt(0)?.toUpperCase() || 'S'}
+                              </div>
+                              <div>
+                                <div className="text-xs font-semibold text-gray-900">{attendedName}</div>
+                                <div className="text-[10px] text-gray-400">
+                                  {inq.addedByDepartment || 'Support'}
+                                </div>
                               </div>
                             </div>
-                          </div>
-                        );
-                      })()}
+                          );
+                        })(),
+                        (val, setVal) => (
+                          <select
+                            autoFocus
+                            value={val}
+                            onChange={(e) => setVal(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') handleInlineSave(inq);
+                              if (e.key === 'Escape') cancelInlineEdit();
+                            }}
+                            className="text-xs px-2 py-1.5 border border-indigo-300 rounded-lg bg-white focus:outline-hidden focus:ring-2 focus:ring-indigo-500/20 max-w-[160px]"
+                          >
+                            <option value="">-- Unassigned --</option>
+                            {itSupportEmployees.map((emp: any) => (
+                              <option key={emp._id || emp.name} value={emp.name}>
+                                {emp.name}
+                              </option>
+                            ))}
+                          </select>
+                        )
+                      )}
                     </td>
 
                     {/* Previous / Reference ID */}
                     <td className="px-5 py-4 whitespace-nowrap">
-                      {inq.previousInquiryId ? (
-                        <button
-                          onClick={() => handleViewDetails(inq._id)}
-                          className="inline-flex items-center gap-1 text-xs font-mono font-medium text-indigo-600 bg-indigo-50 hover:bg-indigo-100 px-2 py-1 rounded-md border border-indigo-200 transition-colors"
-                          title="View Connected Call History"
-                        >
-                          <Link2 className="w-3 h-3" />
-                          <span>{inq.previousInquiryId}</span>
-                        </button>
-                      ) : (
-                        <span className="text-xs text-gray-400 italic">Fresh Call</span>
+                      {renderInlineCell(
+                        inq,
+                        'previousInquiryId',
+                        inq.previousInquiryId ? (
+                          <button
+                            onClick={() => handleViewDetails(inq._id)}
+                            className="inline-flex items-center gap-1 text-xs font-mono font-medium text-indigo-600 bg-indigo-50 hover:bg-indigo-100 px-2 py-1 rounded-md border border-indigo-200 transition-colors"
+                            title="View Connected Call History"
+                          >
+                            <Link2 className="w-3 h-3" />
+                            <span>{inq.previousInquiryId}</span>
+                          </button>
+                        ) : (
+                          <span className="text-xs text-gray-400 italic">Fresh Call</span>
+                        ),
+                        (val, setVal) => (
+                          <input
+                            autoFocus
+                            type="text"
+                            value={val}
+                            onChange={(e) => setVal(e.target.value.toUpperCase())}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') handleInlineSave(inq);
+                              if (e.key === 'Escape') cancelInlineEdit();
+                            }}
+                            placeholder="e.g. INQ-1001"
+                            className="w-32 px-2 py-1 text-xs font-mono border border-indigo-300 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-indigo-500/20 uppercase"
+                          />
+                        )
                       )}
                     </td>
 
@@ -2003,10 +2470,24 @@ export default function StudentInquiries() {
                     value={formData.mobileNumber}
                     onChange={(e) => setFormData({ ...formData, mobileNumber: e.target.value })}
                     placeholder="Enter 10-digit student mobile number"
-                    className={`w-full pl-10 pr-10 py-2.5 bg-gray-50 border rounded-xl text-sm font-medium focus:bg-white focus:outline-hidden focus:ring-2 focus:ring-indigo-500/20 transition-all ${
+                    className={`w-full pl-10 pr-20 py-2.5 bg-gray-50 border rounded-xl text-sm font-medium focus:bg-white focus:outline-hidden focus:ring-2 focus:ring-indigo-500/20 transition-all ${
                       formErrors.mobileNumber ? 'border-red-400 bg-red-50/20' : 'border-gray-200 focus:border-indigo-500'
                     }`}
                   />
+                  {formData.mobileNumber && (
+                    <button
+                      type="button"
+                      onClick={() => handleCopyPhone(formData.mobileNumber, 'Mobile number copied successfully')}
+                      className="absolute right-10 top-1/2 -translate-y-1/2 p-1 text-gray-400 hover:text-indigo-600 transition-colors"
+                      title="Copy mobile number"
+                    >
+                      {copiedPhone === formData.mobileNumber ? (
+                        <Check className="w-4 h-4 text-emerald-500" />
+                      ) : (
+                        <Copy className="w-4 h-4" />
+                      )}
+                    </button>
+                  )}
                   {isLookupLoading && (
                     <RefreshCw className="absolute right-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-indigo-500 animate-spin" />
                   )}
@@ -2184,8 +2665,8 @@ export default function StudentInquiries() {
                 </p>
               </div>
 
-              {/* Live Number Lookup Alert Banner */}
-              {!editingInquiry && lookupResult && lookupResult.found && lookupResult.latestInquiry && (
+              {/* Live Number Lookup Alert Banner - Only show when user explicitly selects an inquiry */}
+              {!editingInquiry && formData.previousInquiryId && formData.previousInquiryId !== 'CUSTOM' && lookupResult && lookupResult.found && lookupResult.latestInquiry && (
                 <div className="p-3.5 rounded-2xl bg-amber-50/80 border border-amber-200 text-amber-900 space-y-2 animate-in fade-in duration-200">
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2 font-bold text-xs">
@@ -2203,7 +2684,7 @@ export default function StudentInquiries() {
                       type="checkbox"
                       id="linkRefCheck"
                       checked={!!formData.previousInquiryId}
-                      disabled={isLookupAtCallLimit && !formData.previousInquiryId}
+                      disabled={!formData.previousInquiryId || (isLookupAtCallLimit && !formData.previousInquiryId)}
                       onChange={(e) =>
                         handleSelectPreviousInquiry(
                           e.target.checked
@@ -2213,7 +2694,7 @@ export default function StudentInquiries() {
                       }
                       className="rounded text-indigo-600 focus:ring-indigo-500"
                     />
-                    <label htmlFor="linkRefCheck" className="text-xs font-semibold cursor-pointer text-amber-900">
+                    <label htmlFor="linkRefCheck" className={`text-xs font-semibold ${!formData.previousInquiryId ? 'text-gray-400 cursor-not-allowed' : 'cursor-pointer text-amber-900'}`}>
                       Link as Follow-up to Previous Inquiry ({lookupResult.latestInquiry.inquiryId})
                     </label>
                   </div>
@@ -2413,11 +2894,11 @@ export default function StudentInquiries() {
                       Staff Remark / Follow-Up Action Taken
                     </label>
                     <p className="text-[11px] text-gray-500 mt-0.5">
-                      Student ke sabhi 4 follow-ups ki details alag-alag cells me note karein (Action 1 se Action 4 tak)
+                      Student ke sabhi follow-ups ki details alag-alag cells me note karein (Action 1 se aage jitne chahiye)
                     </p>
                   </div>
                   <span className="text-[11px] font-bold text-indigo-700 bg-indigo-100/90 px-2.5 py-0.5 rounded-full border border-indigo-200 shrink-0">
-                    4 Follow-Up Slots (Action 1 se 4)
+                    {4 + formData.extraFollowUps.length} Follow-Up Slots
                   </span>
                 </div>
 
@@ -2462,6 +2943,17 @@ export default function StudentInquiries() {
                           : 'bg-slate-50 focus:bg-white border border-gray-200 focus:border-indigo-400 text-gray-800'
                       }`}
                     />
+                    <div className="flex items-center gap-1.5 mt-1.5">
+                      <Calendar className="w-3 h-3 text-gray-400 shrink-0" />
+                      <input
+                        type="date"
+                        value={toLocalDateInput(formData.actionTaken1Date)}
+                        disabled={isFollowUpFieldLocked(1)}
+                        onChange={(e) => setFormData((prev) => ({ ...prev, actionTaken1Date: e.target.value }))}
+                        className="text-[11px] px-2 py-1 border border-gray-200 rounded-lg bg-white focus:outline-hidden focus:ring-1 focus:ring-indigo-400 disabled:opacity-60"
+                        title="Call #1 date"
+                      />
+                    </div>
                   </div>
 
                   {/* CELL 2: Action Taken 2 */}
@@ -2501,6 +2993,17 @@ export default function StudentInquiries() {
                       placeholder="Call #2 staff action taken / discussion notes..."
                       className="w-full px-3.5 py-2 bg-slate-50 focus:bg-white border border-gray-200 focus:border-amber-400 rounded-lg text-xs font-medium text-gray-800 focus:outline-hidden focus:ring-2 focus:ring-amber-500/20 transition-all"
                     />
+                    <div className="flex items-center gap-1.5 mt-1.5">
+                      <Calendar className="w-3 h-3 text-gray-400 shrink-0" />
+                      <input
+                        type="date"
+                        value={toLocalDateInput(formData.actionTaken2Date)}
+                        disabled={isFollowUpFieldLocked(2)}
+                        onChange={(e) => setFormData((prev) => ({ ...prev, actionTaken2Date: e.target.value }))}
+                        className="text-[11px] px-2 py-1 border border-gray-200 rounded-lg bg-white focus:outline-hidden focus:ring-1 focus:ring-amber-400 disabled:opacity-60"
+                        title="Call #2 date"
+                      />
+                    </div>
                   </div>
 
                   {/* CELL 3: Action Taken 3 */}
@@ -2540,6 +3043,17 @@ export default function StudentInquiries() {
                       placeholder="Call #3 staff action taken / student reply notes..."
                       className="w-full px-3.5 py-2 bg-slate-50 focus:bg-white border border-gray-200 focus:border-purple-400 rounded-lg text-xs font-medium text-gray-800 focus:outline-hidden focus:ring-2 focus:ring-purple-500/20 transition-all"
                     />
+                    <div className="flex items-center gap-1.5 mt-1.5">
+                      <Calendar className="w-3 h-3 text-gray-400 shrink-0" />
+                      <input
+                        type="date"
+                        value={toLocalDateInput(formData.actionTaken3Date)}
+                        disabled={isFollowUpFieldLocked(3)}
+                        onChange={(e) => setFormData((prev) => ({ ...prev, actionTaken3Date: e.target.value }))}
+                        className="text-[11px] px-2 py-1 border border-gray-200 rounded-lg bg-white focus:outline-hidden focus:ring-1 focus:ring-purple-400 disabled:opacity-60"
+                        title="Call #3 date"
+                      />
+                    </div>
                   </div>
 
                   {/* CELL 4: Action Taken 4 */}
@@ -2579,7 +3093,120 @@ export default function StudentInquiries() {
                       placeholder="Call #4 staff action taken / final confirmation or resolution..."
                       className="w-full px-3.5 py-2 bg-slate-50 focus:bg-white border border-gray-200 focus:border-emerald-400 rounded-lg text-xs font-medium text-gray-800 focus:outline-hidden focus:ring-2 focus:ring-emerald-500/20 transition-all"
                     />
+                    <div className="flex items-center gap-1.5 mt-1.5">
+                      <Calendar className="w-3 h-3 text-gray-400 shrink-0" />
+                      <input
+                        type="date"
+                        value={toLocalDateInput(formData.actionTaken4Date)}
+                        disabled={isFollowUpFieldLocked(4)}
+                        onChange={(e) => setFormData((prev) => ({ ...prev, actionTaken4Date: e.target.value }))}
+                        className="text-[11px] px-2 py-1 border border-gray-200 rounded-lg bg-white focus:outline-hidden focus:ring-1 focus:ring-emerald-400 disabled:opacity-60"
+                        title="Call #4 date"
+                      />
+                    </div>
                   </div>
+
+                  {/* (+) Add more follow-ups — unlimited */}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setFormData((prev) => ({
+                        ...prev,
+                        extraFollowUps: [
+                          ...prev.extraFollowUps,
+                          { remark: '', date: '', details: '', status: prev.status },
+                        ],
+                      }))
+                    }
+                    className="w-full py-2.5 rounded-xl border-2 border-dashed border-indigo-300 text-indigo-600 hover:bg-indigo-50/60 hover:border-indigo-400 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>Add Follow-up (Call #{4 + formData.extraFollowUps.length + 1})</span>
+                  </button>
+
+                  {formData.extraFollowUps.map((ex, idx) => {
+                    const cn = ex.callNumber || 5 + idx;
+                    const locked = isExtraFollowUpLocked(cn);
+                    const updateExtra = (patch: Partial<typeof ex>) =>
+                      setFormData((prev) => ({
+                        ...prev,
+                        extraFollowUps: prev.extraFollowUps.map((item, i) =>
+                          i === idx ? { ...item, ...patch } : item
+                        ),
+                      }));
+                    return (
+                      <div
+                        key={`extra-${cn}-${idx}`}
+                        className={`p-3 rounded-xl border transition-all ${
+                          ex.remark ? 'bg-white border-sky-300 shadow-2xs' : 'bg-sky-50/40 border-sky-200'
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] font-semibold text-gray-700 uppercase mb-1.5">
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-sky-700 font-bold">Action Taken {cn} (Call / Follow-Up #{cn})</span>
+                            <span className={`px-2 py-0.2 rounded-md text-[10px] font-bold border ${getStatusBadge(ex.status || formData.status)}`}>
+                              {ex.status || formData.status}
+                            </span>
+                            {locked && (
+                              <span className="px-2 py-0.2 rounded bg-indigo-100 text-indigo-700 border border-indigo-200 text-[9px] font-bold">
+                                ✓ Recorded Call {cn}
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <span className="flex items-center gap-1 text-[10px] text-gray-500 font-normal">
+                              <Calendar className="w-3 h-3 text-gray-400" />
+                              <input
+                                type="date"
+                                value={toLocalDateInput(ex.date)}
+                                disabled={locked}
+                                onChange={(e) => updateExtra({ date: e.target.value })}
+                                className="text-[11px] px-1.5 py-0.5 border border-gray-200 rounded-md bg-white focus:outline-hidden focus:ring-1 focus:ring-sky-400 disabled:opacity-60"
+                                title={`Call #${cn} date`}
+                              />
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setFormData((prev) => ({
+                                  ...prev,
+                                  extraFollowUps: prev.extraFollowUps.filter((_, i) => i !== idx),
+                                }))
+                              }
+                              className="p-1 text-gray-400 hover:text-red-500 rounded-md transition-colors"
+                              title={`Remove follow-up #${cn}`}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                        <input
+                          type="text"
+                          value={ex.remark}
+                          readOnly={locked}
+                          onChange={(e) => updateExtra({ remark: e.target.value })}
+                          placeholder={`Call #${cn} staff remark / action taken...`}
+                          className={`w-full px-3.5 py-2 rounded-lg text-xs font-medium focus:outline-hidden focus:ring-2 focus:ring-sky-500/20 transition-all ${
+                            locked
+                              ? 'bg-indigo-50/50 border border-indigo-200 text-gray-900 font-semibold'
+                              : 'bg-slate-50 focus:bg-white border border-gray-200 focus:border-sky-400 text-gray-800'
+                          }`}
+                        />
+                        <input
+                          type="text"
+                          value={ex.details}
+                          readOnly={locked}
+                          onChange={(e) => updateExtra({ details: e.target.value })}
+                          placeholder={`Call #${cn} details / discussion notes (optional)...`}
+                          className={`w-full mt-2 px-3.5 py-2 rounded-lg text-xs focus:outline-hidden focus:ring-2 focus:ring-sky-500/20 transition-all ${
+                            locked
+                              ? 'bg-indigo-50/50 border border-indigo-200 text-gray-700'
+                              : 'bg-slate-50 focus:bg-white border border-gray-200 focus:border-sky-400 text-gray-700'
+                          }`}
+                        />
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
 
@@ -2807,11 +3434,11 @@ export default function StudentInquiries() {
                   </div>
                 )}
 
-                {/* All 4 Follow-Up Action Takens Breakdown */}
-                {(selectedInquiry.actionTaken1 || selectedInquiry.actionTaken2 || selectedInquiry.actionTaken3 || selectedInquiry.actionTaken4) && (
+                {/* All Follow-Up Action Takens Breakdown */}
+                {(selectedInquiry.actionTaken1 || selectedInquiry.actionTaken2 || selectedInquiry.actionTaken3 || selectedInquiry.actionTaken4 || (Array.isArray(selectedInquiry.history) && selectedInquiry.history.some((h: any) => Number(h.callNumber) >= 5 && (h.remark || h.details)))) && (
                   <div className="space-y-2 pt-2 border-t border-indigo-100">
                     <div className="text-[11px] font-bold text-gray-700 uppercase tracking-wider">
-                      Follow-Up Actions History (Up to 4 Follow-Ups):
+                      Follow-Up Actions History:
                     </div>
                     {[
                       { num: 1, text: selectedInquiry.actionTaken1, date: selectedInquiry.actionTaken1Date || selectedInquiry.createdAt, by: selectedInquiry.actionTaken1By || selectedInquiry.addedByName, status: selectedInquiry.actionTaken1Status || selectedInquiry.status },
@@ -2829,6 +3456,21 @@ export default function StudentInquiries() {
                         <p className="text-gray-800">{act.text}</p>
                       </div>
                     ) : null)}
+                    {(Array.isArray(selectedInquiry.history) ? selectedInquiry.history : [])
+                      .filter((h: any) => Number(h.callNumber) >= 5 && (h.remark || h.details))
+                      .sort((a: any, b: any) => Number(a.callNumber) - Number(b.callNumber))
+                      .map((h: any) => (
+                        <div key={`hist-${h.callNumber}`} className="p-2.5 rounded-xl bg-sky-50/60 border border-sky-200 text-xs text-gray-700 space-y-1">
+                          <div className="flex items-center justify-between text-[11px] font-semibold text-sky-900">
+                            <span className="font-bold">Action Taken {h.callNumber}</span>
+                            <span className="text-gray-400 font-normal">
+                              {h.attendedBy ? `By ${h.attendedBy}` : ''} {h.date ? `on ${new Date(h.date).toLocaleDateString('en-IN')}` : ''}
+                            </span>
+                          </div>
+                          {h.details && <p className="text-gray-600">{h.details}</p>}
+                          {h.remark && <p className="text-gray-800">{h.remark}</p>}
+                        </div>
+                      ))}
                   </div>
                 )}
 

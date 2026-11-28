@@ -544,6 +544,34 @@ export const createStudentInquiry = async (req: AuthRequest, res: Response) => {
       });
     }
 
+    if (Array.isArray(req.body.extraFollowUps)) {
+      const usedCallNumbers = new Set(initialHistory.map((h: any) => Number(h.callNumber)));
+      let extraCallNumber = 5;
+      req.body.extraFollowUps.forEach((ex: any) => {
+        if (!ex || typeof ex !== 'object') return;
+        const remarkText = typeof ex.remark === 'string' ? ex.remark.trim() : '';
+        const detailsText = typeof ex.details === 'string' ? ex.details.trim() : '';
+        const exDate = ex.date ? new Date(ex.date) : null;
+        const hasValidDate = exDate && !Number.isNaN(exDate.getTime());
+        if (!remarkText && !detailsText && !hasValidDate) return;
+        while (usedCallNumbers.has(extraCallNumber)) extraCallNumber += 1;
+        usedCallNumbers.add(extraCallNumber);
+        initialHistory.push({
+          callNumber: extraCallNumber,
+          subject: typeof ex.subject === 'string' && ex.subject.trim() ? ex.subject.trim() : (subject ? subject.trim() : ''),
+          details: detailsText,
+          remark: remarkText,
+          status: typeof ex.status === 'string' && ex.status.trim() ? ex.status.trim() : (status || 'Follow Up'),
+          callType: 'Follow Up',
+          attendedBy: typeof (ex.by || ex.attendedBy) === 'string' && (ex.by || ex.attendedBy || '').trim()
+            ? (ex.by || ex.attendedBy).trim()
+            : (user.name || 'Staff'),
+          date: hasValidDate ? exDate : new Date(),
+        });
+        extraCallNumber += 1;
+      });
+    }
+
     let previousInquiryRef: any = undefined;
     if (previousInquiryId && previousInquiryId.trim() && previousInquiryId.trim().toUpperCase() !== 'CUSTOM') {
       const cleanPrevId = previousInquiryId.trim().toUpperCase().replace(/[^a-zA-Z0-9-]/g, '');
@@ -552,19 +580,35 @@ export const createStudentInquiry = async (req: AuthRequest, res: Response) => {
       });
       if (prevDoc) {
         const existingCalls = getCanonicalCallHistory(prevDoc.toObject());
-        if (existingCalls.length >= MAX_FOLLOW_UP_CALLS) {
-          return res.status(409).json({ message: 'Maximum 4 follow-up calls reached.' });
-        }
         const occupiedCallNumbers = new Set(existingCalls.map((call: any) => call.callNumber));
-        const nextCallNumber = [1, 2, 3, 4].find((number) => !occupiedCallNumbers.has(number));
-        if (!nextCallNumber) {
-          return res.status(409).json({ message: 'Maximum 4 follow-up calls reached.' });
-        }
+        let nextCallNumber = 1;
+        while (occupiedCallNumbers.has(nextCallNumber)) nextCallNumber += 1;
 
         const submittedSlots = [actionTaken1, actionTaken2, actionTaken3, actionTaken4];
-        const submittedRemark = typeof submittedSlots[nextCallNumber - 1] === 'string'
-          ? submittedSlots[nextCallNumber - 1].trim()
-          : '';
+        const extraSlots = Array.isArray(req.body.extraFollowUps) ? req.body.extraFollowUps : [];
+        const slotRemark = (n: number): string => {
+          if (n <= 4) {
+            const v = submittedSlots[n - 1];
+            return typeof v === 'string' ? v.trim() : '';
+          }
+          const ex = extraSlots[n - 5];
+          return ex && typeof ex.remark === 'string' ? ex.remark.trim() : '';
+        };
+        const slotDetails = (n: number): string => {
+          if (n <= 4) return typeof req.body[`details${n}`] === 'string' ? req.body[`details${n}`].trim() : '';
+          const ex = extraSlots[n - 5];
+          return ex && typeof ex.details === 'string' ? ex.details.trim() : '';
+        };
+        const slotDate = (n: number): string => {
+          if (n <= 4) {
+            const v = req.body[`actionTaken${n}Date`];
+            return typeof v === 'string' ? v : '';
+          }
+          const ex = extraSlots[n - 5];
+          return ex && typeof ex.date === 'string' ? ex.date : '';
+        };
+
+        const submittedRemark = slotRemark(nextCallNumber);
         const changedRemark = submittedSlots.find((slot, index) => {
           if (typeof slot !== 'string' || !slot.trim()) return false;
           const previous = (prevDoc as any)[`actionTaken${index + 1}`] || '';
@@ -580,9 +624,11 @@ export const createStudentInquiry = async (req: AuthRequest, res: Response) => {
         req.body = {
           requestId: req.body.requestId || `${Date.now()}-${Math.random().toString(36).slice(2)}`,
           remark: followUpRemark,
-          details: req.body[`details${nextCallNumber}`] || details || '',
+          details: slotDetails(nextCallNumber) || details || '',
           subject: subject || prevDoc.subject || '',
-          status: status || 'Follow Up',
+          status: status || prevDoc.status || 'Follow Up',
+          followUpDate: req.body.followUpDate,
+          callDate: slotDate(nextCallNumber),
         };
         return appendStudentInquiryFollowUp(req, res);
       }
@@ -964,6 +1010,10 @@ export const appendStudentInquiryFollowUp = async (req: AuthRequest, res: Respon
     const hasFollowUpDate = Object.prototype.hasOwnProperty.call(req.body, 'followUpDate');
     const followUpDateValue = typeof req.body.followUpDate === 'string' ? req.body.followUpDate.trim() : '';
     const followUpDate = followUpDateValue ? new Date(followUpDateValue) : null;
+    const hasStatus = typeof req.body.status === 'string' && req.body.status.trim().length > 0;
+    const callDateValue = typeof req.body.callDate === 'string' ? req.body.callDate.trim() : '';
+    const parsedCallDate = callDateValue ? new Date(callDateValue) : null;
+    const callDate = parsedCallDate && !Number.isNaN(parsedCallDate.getTime()) ? parsedCallDate : null;
 
     if (followUpDateValue && Number.isNaN(followUpDate?.getTime())) {
       return res.status(400).json({ message: 'A valid follow-up date is required.' });
@@ -1003,9 +1053,6 @@ export const appendStudentInquiryFollowUp = async (req: AuthRequest, res: Respon
       }
 
       const callHistory = getCanonicalCallHistory(mainInquiry);
-      if (callHistory.length >= MAX_FOLLOW_UP_CALLS) {
-        return res.status(409).json({ message: 'Maximum 4 follow-up calls reached.' });
-      }
 
       if (!Array.isArray(mainInquiry.history) || callHistoryNeedsMigration(storedHistory, callHistory)) {
         const migrationFilter: any = { _id: mainInquiry._id };
@@ -1029,10 +1076,10 @@ export const appendStudentInquiryFollowUp = async (req: AuthRequest, res: Respon
       }
 
       const occupiedCallNumbers = new Set(callHistory.map((call: any) => call.callNumber));
-      const callNumber = [1, 2, 3, 4].find((number) => !occupiedCallNumbers.has(number));
-      if (!callNumber) return res.status(409).json({ message: 'Maximum 4 follow-up calls reached.' });
+      let callNumber = 1;
+      while (occupiedCallNumbers.has(callNumber)) callNumber += 1;
 
-      const date = new Date();
+      const date = callDate || new Date();
       const attendedBy = req.user?.name || 'Staff';
       const call = {
         callNumber,
@@ -1056,12 +1103,23 @@ export const appendStudentInquiryFollowUp = async (req: AuthRequest, res: Respon
       const updates: Record<string, any> = {
         remark,
         updatedAt: date,
-        [`actionTaken${callNumber}`]: remark,
-        [`actionTaken${callNumber}Date`]: date,
-        [`actionTaken${callNumber}By`]: attendedBy,
-        [`actionTaken${callNumber}Status`]: call.status,
       };
-      if (callNumber > 1) updates[`details${callNumber}`] = details;
+      if (callNumber <= 4) {
+        updates[`actionTaken${callNumber}`] = remark;
+        updates[`actionTaken${callNumber}Date`] = date;
+        updates[`actionTaken${callNumber}By`] = attendedBy;
+        updates[`actionTaken${callNumber}Status`] = call.status;
+        if (callNumber > 1) updates[`details${callNumber}`] = details;
+      }
+      if (hasStatus) {
+        updates.status = status;
+        if (status === 'Solved' && !mainInquiry.resolvedAt) {
+          updates.resolvedAt = date;
+        }
+      }
+      if (subject) {
+        updates.subject = subject;
+      }
       if (hasFollowUpDate) updates.followUpDate = followUpDate;
 
       const updatedInquiry = await StudentInquiry.findOneAndUpdate(
@@ -1156,7 +1214,7 @@ export const updateStudentInquiry = async (req: AuthRequest, res: Response) => {
     if (email !== undefined) inquiry.email = email.trim();
     if (callType !== undefined) inquiry.callType = callType;
     if (subject !== undefined) inquiry.subject = subject.trim();
-    if (details !== undefined && details.trim()) inquiry.details = details.trim();
+    if (details !== undefined) inquiry.details = typeof details === 'string' ? details.trim() : '';
     if (details2 !== undefined) inquiry.details2 = details2.trim();
     if (details3 !== undefined) inquiry.details3 = details3.trim();
     if (details4 !== undefined) inquiry.details4 = details4.trim();
@@ -1170,6 +1228,130 @@ export const updateStudentInquiry = async (req: AuthRequest, res: Response) => {
       if (status === 'Solved' && !inquiry.resolvedAt) {
         inquiry.resolvedAt = new Date();
       }
+    }
+
+    // --- Follow-up calls: remarks, dates, and history sync ---
+    const historyArr: any[] = Array.isArray((inquiry as any).history)
+      ? (inquiry as any).history.map((c: any) => ({ ...c }))
+      : [];
+
+    const findHistoryCall = (callNumber: number) =>
+      historyArr.find((c: any) => Number(c.callNumber) === callNumber);
+
+    const upsertHistoryCall = (callNumber: number, patch: any) => {
+      const existing = findHistoryCall(callNumber);
+      if (existing) {
+        Object.assign(existing, patch);
+      } else {
+        historyArr.push({
+          callNumber,
+          subject: inquiry.subject || '',
+          callType: callNumber === 1 ? (inquiry.callType || 'Enquiry') : 'Follow Up',
+          requestId: '',
+          ...patch,
+        });
+      }
+    };
+
+    const removeHistoryCall = (callNumber: number) => {
+      const idx = historyArr.findIndex((c: any) => Number(c.callNumber) === callNumber);
+      if (idx >= 0) historyArr.splice(idx, 1);
+    };
+
+    const parseDateOrUndef = (v: any) => {
+      if (v === undefined) return undefined;
+      if (!v) return null;
+      const d = new Date(v);
+      return Number.isNaN(d.getTime()) ? undefined : d;
+    };
+
+    for (let n = 1; n <= 4; n += 1) {
+      const taken = req.body[`actionTaken${n}`];
+      if (taken === undefined) continue;
+      const takenStr = typeof taken === 'string' ? taken.trim() : '';
+      const takenDate = parseDateOrUndef(req.body[`actionTaken${n}Date`]);
+      const takenBy = req.body[`actionTaken${n}By`];
+      const takenStatus = req.body[`actionTaken${n}Status`];
+
+      (inquiry as any)[`actionTaken${n}`] = takenStr;
+      if (takenDate !== undefined) (inquiry as any)[`actionTaken${n}Date`] = takenDate || undefined;
+      if (takenBy !== undefined) (inquiry as any)[`actionTaken${n}By`] = typeof takenBy === 'string' ? takenBy.trim() : '';
+      if (takenStatus !== undefined) (inquiry as any)[`actionTaken${n}Status`] = typeof takenStatus === 'string' ? takenStatus.trim() : '';
+
+      if (!takenStr) {
+        removeHistoryCall(n);
+        continue;
+      }
+      const det = n === 1
+        ? (req.body.details !== undefined ? req.body.details : inquiry.details)
+        : req.body[`details${n}`];
+      const prevCall = findHistoryCall(n);
+      upsertHistoryCall(n, {
+        remark: takenStr,
+        details: typeof det === 'string' ? det.trim() : (prevCall?.details || ''),
+        status: typeof takenStatus === 'string' && takenStatus.trim() ? takenStatus.trim() : (inquiry.status || 'Follow Up'),
+        attendedBy: typeof takenBy === 'string' && takenBy.trim() ? takenBy.trim() : (req.user?.name || inquiry.addedByName || 'Staff'),
+        date: takenDate || prevCall?.date || new Date(),
+        subject: inquiry.subject || '',
+        callType: n === 1 ? (inquiry.callType || 'Enquiry') : 'Follow Up',
+      });
+    }
+
+    if (remark !== undefined) {
+      inquiry.remark = typeof remark === 'string' ? remark.trim() : '';
+    }
+
+    // Reconcile extra follow-ups (callNumber >= 5) from extraFollowUps payload
+    if (Array.isArray(req.body.extraFollowUps)) {
+      const lowHistory = historyArr.filter((c: any) => Number(c.callNumber) < 5);
+      const oldHigh = historyArr.filter((c: any) => Number(c.callNumber) >= 5);
+      const newHigh: any[] = [];
+      const assigned = new Set<number>();
+      let nextNum = 5;
+      const allocNum = () => {
+        while (assigned.has(nextNum)) nextNum += 1;
+        const n = nextNum;
+        nextNum += 1;
+        return n;
+      };
+
+      (req.body.extraFollowUps as any[]).forEach((ex: any) => {
+        if (!ex || typeof ex !== 'object') return;
+        const remarkTxt = typeof ex.remark === 'string' ? ex.remark.trim() : '';
+        const detailsTxt = typeof ex.details === 'string' ? ex.details.trim() : '';
+        const exDate = parseDateOrUndef(ex.date);
+        const hasContent = remarkTxt || detailsTxt || exDate;
+        if (!hasContent) return;
+
+        const requestedNum = Number(ex.callNumber);
+        let match: any = null;
+        if (Number.isFinite(requestedNum) && requestedNum >= 5 && !assigned.has(requestedNum)) {
+          match = oldHigh.find((c: any) => Number(c.callNumber) === requestedNum && !newHigh.includes(c)) || null;
+        }
+        const callNumber = match ? Number(match.callNumber) : allocNum();
+        assigned.add(callNumber);
+
+        const exBy = ex.by || ex.attendedBy;
+        newHigh.push({
+          callNumber,
+          subject: typeof ex.subject === 'string' && ex.subject.trim() ? ex.subject.trim() : (inquiry.subject || ''),
+          details: detailsTxt,
+          remark: remarkTxt,
+          status: typeof ex.status === 'string' && ex.status.trim() ? ex.status.trim() : 'Follow Up',
+          callType: 'Follow Up',
+          attendedBy: typeof exBy === 'string' && exBy.trim() ? exBy.trim() : (req.user?.name || inquiry.addedByName || 'Staff'),
+          date: exDate || match?.date || new Date(),
+          requestId: match?.requestId || '',
+        });
+      });
+
+      (inquiry as any).history = [...lowHistory, ...newHigh].sort(
+        (a: any, b: any) => Number(a.callNumber) - Number(b.callNumber)
+      );
+    } else if (historyArr.length > 0 || Array.isArray((inquiry as any).history)) {
+      (inquiry as any).history = historyArr.sort(
+        (a: any, b: any) => Number(a.callNumber) - Number(b.callNumber)
+      );
     }
 
     // Force updatedAt touch
