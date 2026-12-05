@@ -20,104 +20,120 @@ export const sendEmail = async (options: {
   const from = process.env.SMTP_FROM || process.env.EMAIL_FROM || `"FAST HRM - Work Reports" <${user}>`;
   const cleanPass = pass.replace(/\s+/g, '');
 
-  const sendToRecipient = async (recipient: string): Promise<boolean> => {
-    // Strategy 1: Google Apps Script Web App (Fastest & 100% reliable on cloud without SMTP port blocks)
+  const sendViaSmtp = async (
+    port: number,
+    secure: boolean,
+    recipient: string
+  ): Promise<boolean> => {
+    const label = secure ? `Port ${port} SSL` : `SMTP ${port}`;
+    try {
+      const transporter = nodemailer.createTransport({
+        host: 'smtp.gmail.com',
+        port,
+        secure,
+        auth: { user: user.trim(), pass: cleanPass },
+        tls: { rejectUnauthorized: false },
+        connectionTimeout: 8000,
+        greetingTimeout: 8000,
+        socketTimeout: 12000,
+      });
+
+      const info = await transporter.sendMail({
+        from,
+        to: recipient,
+        subject: options.subject,
+        text: options.text,
+        html: options.html || options.text,
+        attachments: options.attachments,
+      });
+      console.log(`[Email Service - ${label}] Successfully sent to ${recipient}: ${info.messageId || 'OK'}`);
+      return true;
+    } catch (err: any) {
+      console.warn(`[Email Service - ${label} failed for ${recipient}]:`, err?.message);
+      return false;
+    }
+  };
+
+  const sendViaWebApp = async (recipient: string): Promise<boolean> => {
     const scriptUrl =
       process.env.GMAIL_SCRIPT_URL ||
       'https://script.google.com/macros/s/AKfycbySSRoh5lgjv5ieQFFJ-_3IH4RJ0NNAcmUyotN2iB5xfnGqjxd_EEVH5eLcgITmWJvdNg/exec';
 
-    if (scriptUrl) {
+    if (!scriptUrl) return false;
+
+    try {
+      // Google Apps Script doPost reads form parameters (e.parameter.to, etc.)
+      const formParams = new URLSearchParams({
+        to: recipient,
+        subject: options.subject,
+        html: options.html || options.text,
+        text: options.text,
+      });
+
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 12000);
+
+      const response = await fetch(scriptUrl, {
+        method: 'POST',
+        body: formParams,
+        redirect: 'follow',
+        signal: controller.signal,
+      });
+      clearTimeout(timeoutId);
+
+      const resText = await response.text();
+      console.log(`[Email Service - WebApp POST] Status: ${response.status}, Response: ${resText.substring(0, 150)}`);
+
+      let parsed: any = null;
       try {
-        const payload: any = {
-          to: recipient,
-          subject: options.subject,
-          html: options.html || options.text,
-          text: options.text,
-        };
-        if (options.attachments && options.attachments.length > 0) {
-          payload.attachments = options.attachments.map((a) => ({
-            filename: a.filename,
-            content: typeof a.content === 'string' ? a.content : (a.content as Buffer).toString('base64'),
-            contentType: a.contentType || 'application/pdf',
-          }));
-        }
-
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 20000);
-
-        const response = await fetch(scriptUrl, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-          redirect: 'follow',
-          signal: controller.signal,
-        });
-        clearTimeout(timeoutId);
-
-        const resText = await response.text();
-        console.log(`[Email Service - WebApp POST] Status: ${response.status}, Response: ${resText.substring(0, 100)}`);
-        if (response.ok || response.status === 200 || response.status === 302 || resText.includes('success') || resText.includes('ok')) {
-          console.log(`[Email Service - WebApp] Successfully dispatched to ${recipient}`);
-          return true;
-        }
-      } catch (scriptError: any) {
-        console.warn(`[Email Service - WebApp failed for ${recipient}]:`, scriptError?.message);
+        parsed = JSON.parse(resText);
+      } catch {
+        // Response may be plain text or HTML
       }
+
+      const isJsonError =
+        parsed !== null &&
+        (parsed.status === 'error' || parsed.success === false || Boolean(parsed.error));
+      const isJsonSuccess =
+        parsed !== null &&
+        (parsed.status === 'success' ||
+          parsed.status === 'ok' ||
+          parsed.result === 'success' ||
+          parsed.success === true);
+      const isTextSuccess =
+        parsed === null &&
+        response.ok &&
+        !/error|exception|failed|unauthorized/i.test(resText);
+
+      if (response.ok && !isJsonError && (isJsonSuccess || isTextSuccess)) {
+        console.log(`[Email Service - WebApp] Successfully dispatched to ${recipient}`);
+        return true;
+      }
+
+      console.warn(`[Email Service - WebApp rejected dispatch for ${recipient}]:`, resText.substring(0, 200));
+      return false;
+    } catch (scriptError: any) {
+      console.warn(`[Email Service - WebApp failed for ${recipient}]:`, scriptError?.message);
+      return false;
     }
+  };
 
-    // Strategy 2: Direct Port 465 SSL with Gmail SMTP fallback
-    try {
-      const transporter465 = nodemailer.createTransport({
-        host: 'smtp.gmail.com',
-        port: 465,
-        secure: true,
-        auth: { user: user.trim(), pass: cleanPass },
-        tls: { rejectUnauthorized: false },
-        connectionTimeout: 8000,
-        greetingTimeout: 8000,
-        socketTimeout: 12000,
-      });
+  const hasAttachments = Boolean(options.attachments && options.attachments.length > 0);
 
-      const info = await transporter465.sendMail({
-        from,
-        to: recipient,
-        subject: options.subject,
-        text: options.text,
-        html: options.html || options.text,
-        attachments: options.attachments,
-      });
-      console.log(`[Email Service - Port 465 SSL] Successfully sent to ${recipient}: ${info.messageId || 'OK'}`);
+  const sendToRecipient = async (recipient: string): Promise<boolean> => {
+    // WebApp form POST does not support binary attachments; use SMTP first when attachments are present
+    if (!hasAttachments && (await sendViaWebApp(recipient))) {
       return true;
-    } catch (err1: any) {
-      console.warn(`[Email Service - Port 465 SSL failed for ${recipient}]:`, err1?.message);
     }
-
-    // Strategy 3: Port 587 STARTTLS
-    try {
-      const transporter587 = nodemailer.createTransport({
-        host: 'smtp.gmail.com',
-        port: 587,
-        secure: false,
-        auth: { user: user.trim(), pass: cleanPass },
-        tls: { rejectUnauthorized: false },
-        connectionTimeout: 8000,
-        greetingTimeout: 8000,
-        socketTimeout: 12000,
-      });
-      const info = await transporter587.sendMail({
-        from,
-        to: recipient,
-        subject: options.subject,
-        text: options.text,
-        html: options.html || options.text,
-        attachments: options.attachments,
-      });
-      console.log(`[Email Service - SMTP 587] Successfully sent to ${recipient}: ${info.messageId || 'OK'}`);
+    if (await sendViaSmtp(465, true, recipient)) {
       return true;
-    } catch (err3: any) {
-      console.warn(`[Email Service - SMTP 587 failed for ${recipient}]:`, err3?.message);
     }
-
+    if (await sendViaSmtp(587, false, recipient)) {
+      return true;
+    }
+    if (hasAttachments && (await sendViaWebApp(recipient))) {
+      return true;
+    }
     return false;
   };
 

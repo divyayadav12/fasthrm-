@@ -32,6 +32,7 @@ const ForgotPassword = () => {
 
     try {
       const res = await axios.post(`${API_URL}/auth/forgot-password`, { email: email.trim() });
+      setOtp('');
       setSuccessMsg(res.data.message || 'OTP sent successfully to your email.');
       setStep('OTP');
     } catch (err: any) {

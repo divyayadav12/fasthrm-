@@ -8,6 +8,30 @@ import generateToken from '../utils/generateToken';
 import { sendEmail } from '../utils/sendEmail';
 import { io } from '../index';
 
+const escapeRegExp = (str: string) => str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+const findUserByEmail = (email: string) =>
+  User.findOne({
+    email: { $regex: new RegExp(`^${escapeRegExp(email.trim())}$`, 'i') },
+  });
+
+const validateResetOtp = async (email: string, otp: string) => {
+  const user = await findUserByEmail(email);
+  if (!user) {
+    return { status: 404, message: 'No account registered with this email address.' };
+  }
+  if (!user.resetPasswordOtp) {
+    return { status: 400, message: 'No active OTP request found. Please request a new OTP.' };
+  }
+  if (user.resetPasswordExpires && new Date() > user.resetPasswordExpires) {
+    return { status: 400, message: 'OTP code has expired. Please click Resend OTP.' };
+  }
+  if (user.resetPasswordOtp.toString().trim() !== otp.toString().trim()) {
+    return { status: 400, message: 'Incorrect OTP code. Please enter the latest 6-digit code sent to your email.' };
+  }
+  return { user };
+};
+
 // @desc    Register a new user
 // @route   POST /api/auth/register
 // @access  Public
@@ -15,7 +39,11 @@ export const registerUser = async (req: Request, res: Response) => {
   try {
     const { name, email, password, role } = req.body;
 
-    const userExists = await User.findOne({ email });
+    if (!name || !email || !password) {
+      return res.status(400).json({ message: 'Name, email, and password are required' });
+    }
+
+    const userExists = await findUserByEmail(email);
 
     if (userExists) {
       return res.status(400).json({ message: 'User already exists' });
@@ -55,8 +83,11 @@ export const registerUser = async (req: Request, res: Response) => {
 export const loginUser = async (req: Request, res: Response) => {
   try {
     const { email, password, role } = req.body;
+    if (!email || !password) {
+      return res.status(400).json({ message: 'Email and password are required' });
+    }
 
-    const user = await User.findOne({ email });
+    const user = await findUserByEmail(email);
 
     if (user && (await user.matchPassword(password))) {
       if (!user.isActive) {
@@ -121,9 +152,7 @@ export const forgotPassword = async (req: Request, res: Response) => {
       return res.status(400).json({ message: 'Please provide an email address' });
     }
 
-    const user = await User.findOne({
-      email: { $regex: new RegExp(`^${email.trim()}$`, 'i') },
-    });
+    const user = await findUserByEmail(email);
     if (!user) {
       return res.status(404).json({ message: 'No account registered with this email address' });
     }
@@ -138,8 +167,7 @@ export const forgotPassword = async (req: Request, res: Response) => {
     user.resetPasswordExpires = new Date(Date.now() + 15 * 60 * 1000); // 15 mins expiry
     await user.save();
 
-    // Send email asynchronously in background so response returns instantly to user
-    sendEmail({
+    const emailSent = await sendEmail({
       to: user.email,
       subject: 'Fast HRM - Password Reset OTP',
       text: `Hello ${user.name},\n\nYour Fast HRM password reset OTP is: ${otp}\nThis code will expire in 15 minutes.\n\nIf you did not make this request, please contact your administrator immediately.`,
@@ -157,9 +185,16 @@ export const forgotPassword = async (req: Request, res: Response) => {
           <p style="color: #94a3b8; font-size: 12px;">If you did not request this, please ignore this email or notify your system administrator.</p>
         </div>
       `,
-    }).catch((err) => {
-      console.error('[Email Dispatch Error]:', err);
     });
+
+    if (!emailSent) {
+      user.resetPasswordOtp = undefined;
+      user.resetPasswordExpires = undefined;
+      await user.save();
+      return res.status(500).json({
+        message: 'Failed to send OTP email. Please try again or contact your administrator.',
+      });
+    }
 
     res.json({
       message: 'OTP has been sent to your registered email.',
@@ -179,27 +214,9 @@ export const verifyOtp = async (req: Request, res: Response) => {
       return res.status(400).json({ message: 'Email and OTP are required' });
     }
 
-    const cleanEmail = email.trim();
-    const cleanOtp = otp.toString().trim();
-
-    const user = await User.findOne({
-      email: { $regex: new RegExp(`^${cleanEmail}$`, 'i') },
-    });
-
-    if (!user) {
-      return res.status(404).json({ message: 'No account registered with this email address.' });
-    }
-
-    if (!user.resetPasswordOtp) {
-      return res.status(400).json({ message: 'No active OTP request found. Please request a new OTP.' });
-    }
-
-    if (user.resetPasswordExpires && new Date() > user.resetPasswordExpires) {
-      return res.status(400).json({ message: 'OTP code has expired. Please click Resend OTP.' });
-    }
-
-    if (user.resetPasswordOtp.toString().trim() !== cleanOtp) {
-      return res.status(400).json({ message: 'Incorrect OTP code. Please enter the latest 6-digit code sent to your email.' });
+    const validation = await validateResetOtp(email, otp);
+    if (!validation.user) {
+      return res.status(validation.status!).json({ message: validation.message });
     }
 
     res.json({ message: 'OTP verified successfully' });
@@ -222,29 +239,12 @@ export const resetPassword = async (req: Request, res: Response) => {
       return res.status(400).json({ message: 'Password must be at least 6 characters long' });
     }
 
-    const cleanEmail = email.trim();
-    const cleanOtp = otp.toString().trim();
-
-    const user = await User.findOne({
-      email: { $regex: new RegExp(`^${cleanEmail}$`, 'i') },
-    });
-
-    if (!user) {
-      return res.status(404).json({ message: 'No account registered with this email address.' });
+    const validation = await validateResetOtp(email, otp);
+    if (!validation.user) {
+      return res.status(validation.status!).json({ message: validation.message });
     }
 
-    if (!user.resetPasswordOtp) {
-      return res.status(400).json({ message: 'No active OTP request found. Please request a new OTP.' });
-    }
-
-    if (user.resetPasswordExpires && new Date() > user.resetPasswordExpires) {
-      return res.status(400).json({ message: 'OTP code has expired. Please click Resend OTP.' });
-    }
-
-    if (user.resetPasswordOtp.toString().trim() !== cleanOtp) {
-      return res.status(400).json({ message: 'Incorrect OTP code. Please enter the latest 6-digit code sent to your email.' });
-    }
-
+    const user = validation.user;
     // Set new password (pre-save hook will hash it)
     user.password = newPassword;
     user.resetPasswordOtp = undefined;
